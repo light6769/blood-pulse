@@ -1,0 +1,55 @@
+namespace blood_pulse
+
+/// Pure data types and threshold logic. No `needs` effects.
+/// Percentages and temperature are whole numbers (integer design):
+/// simple, stable JSON types, matching Waybar display precision.
+pub const WARN_RAM_PCT: u64 = 85
+pub const WARN_TEMP_C: i64 = 85
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct MemMetrics {
+    pub total_kb: u64,
+    pub available_kb: u64,
+    pub used_pct: u64,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct LoadMetrics {
+    pub one_min: f64,
+    pub five_min: f64,
+    pub fifteen_min: f64,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct ThermalMetrics {
+    pub temp_c: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct SystemSnapshot {
+    pub mem: MemMetrics,
+    pub load: LoadMetrics,
+    pub thermal: ThermalMetrics,
+}
+
+pub fn used_pct(total_kb: u64, available_kb: u64) -> u64 {
+    if total_kb == 0 || available_kb >= total_kb {
+        0
+    } else {
+        let used = total_kb - available_kb
+        let scaled = used.checked_mul(100) ?? total_kb
+        std.num.min(scaled / total_kb, 100)
+    }
+}
+
+pub fn mem_metrics(total_kb: u64, available_kb: u64) -> MemMetrics {
+    MemMetrics { total_kb, available_kb, used_pct: used_pct(total_kb, available_kb) }
+}
+
+pub fn is_warn(snap: SystemSnapshot) -> bool {
+    snap.mem.used_pct > WARN_RAM_PCT || snap.thermal.temp_c > WARN_TEMP_C
+}
+
+pub fn status(snap: SystemSnapshot) -> str {
+    if is_warn(snap) { "warn" } else { "ok" }
+}

@@ -1,0 +1,105 @@
+namespace blood_pulse
+
+// Collectors are the only module that touches the filesystem, and their
+// signatures say so: every reader declares `needs { std.sys.Fs }` and
+// nothing else. Parsers are pure. Missing files and malformed content
+// return safe zero fallbacks instead of panicking.
+
+priv fn read_text_or_empty(path: str) -> str needs { std.sys.Fs } {
+    // Bounded read: a pathological path (/dev/zero, a huge file) must not
+    // hang or exhaust memory. Real /proc and /sys files are a few KiB.
+    let bytes = std.sys.Fs.read_regular_bounded(path, 1048576) ?? std.bytes.Bytes.new()
+    bytes.to_str() ?? ""
+}
+
+/// First unsigned integer appearing after the first ':' in a line, or 0.
+priv fn number_after_colon(line: str) -> u64 {
+    let colon = line.find(":") ?? line.len()
+    if colon >= line.len() {
+        return 0
+    }
+    let rest = line[colon + 1..line.len()]
+    let digits: str = ""
+    let started = false
+    for c in rest.chars() {
+        if c == 45 && !started {
+            return 0
+        } else if c >= 48 && c <= 57 {
+            digits.push(std.text.show(c - 48))
+            started = true
+        } else if started {
+            break
+        }
+    }
+    if digits.is_empty() {
+        0
+    } else {
+        std.num.parse_u64(digits) ?? 0
+    }
+}
+
+pub fn parse_meminfo(text: str) -> MemMetrics {
+    let total_kb: u64 = 0
+    let available_kb: u64 = 0
+    for line in text.lines() {
+        if line.starts_with("MemTotal:") {
+            total_kb = number_after_colon(line)
+        } else if line.starts_with("MemAvailable:") {
+            available_kb = number_after_colon(line)
+        }
+    }
+    mem_metrics(total_kb, available_kb)
+}
+
+priv fn sane_load(x: f64) -> f64 {
+    if x != x || x < 0.0 || x > 100000.0 {
+        0.0
+    } else {
+        x
+    }
+}
+
+pub fn parse_loadavg(text: str) -> LoadMetrics {
+    let fields: Vec<str> = []
+    let spaced = text.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    for part in spaced.trim().split(" ") {
+        if !part.is_empty() {
+            fields.push(part.clone())
+        }
+    }
+    let one = if fields.len() > 0 { sane_load(std.num.parse_f64(fields[0].clone()) ?? 0.0) } else { 0.0 }
+    let five = if fields.len() > 1 { sane_load(std.num.parse_f64(fields[1].clone()) ?? 0.0) } else { 0.0 }
+    let fifteen = if fields.len() > 2 { sane_load(std.num.parse_f64(fields[2].clone()) ?? 0.0) } else { 0.0 }
+    LoadMetrics { one_min: one, five_min: five, fifteen_min: fifteen }
+}
+
+/// Thermal sysfs reports millidegrees Celsius, e.g. "54000" for 54 C.
+pub fn parse_thermal(text: str) -> ThermalMetrics {
+    let milli = std.num.parse_i64(text.trim()) ?? 0
+    let temp_c = if milli < -100000 || milli > 200000 {
+        0
+    } else {
+        milli / 1000
+    }
+    ThermalMetrics { temp_c }
+}
+
+pub fn read_meminfo(path: str) -> MemMetrics needs { std.sys.Fs } {
+    parse_meminfo(read_text_or_empty(path))
+}
+
+pub fn read_loadavg(path: str) -> LoadMetrics needs { std.sys.Fs } {
+    parse_loadavg(read_text_or_empty(path))
+}
+
+pub fn read_thermal(path: str) -> ThermalMetrics needs { std.sys.Fs } {
+    parse_thermal(read_text_or_empty(path))
+}
+
+pub fn collect(mem_path: str, load_path: str, temp_path: str) -> SystemSnapshot needs { std.sys.Fs } {
+    SystemSnapshot {
+        mem: read_meminfo(mem_path),
+        load: read_loadavg(load_path),
+        thermal: read_thermal(temp_path),
+    }
+}

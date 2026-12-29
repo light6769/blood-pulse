@@ -1,0 +1,45 @@
+namespace blood_pulse
+
+/// Command-line options, parsed by `@derive(cli.Command)`.
+/// Unknown arguments, missing values, and `--help` are handled by the
+/// derive (usage errors exit 2, help exits 0); `--format` values are
+/// validated in `run` so a bad format also exits 2.
+@derive(cli.Command)
+@cli.Command(name: "blood-pulse", about: "Zero-overhead Linux telemetry, sandboxed by the compiler.")
+pub struct Args {
+    @cli.Command(long: "format", help: "Output format: jsonl or waybar", default: "jsonl")
+    pub format: str,
+    @cli.Command(long: "mem-path", help: "Path to /proc/meminfo", default: "/proc/meminfo")
+    pub mem_path: str,
+    @cli.Command(long: "load-path", help: "Path to /proc/loadavg", default: "/proc/loadavg")
+    pub load_path: str,
+    @cli.Command(long: "temp-path", help: "Path to thermal_zone temp", default: "/sys/class/thermal/thermal_zone0/temp")
+    pub temp_path: str,
+}
+
+/// Collect one snapshot and write the requested format to stdout.
+pub fn run(args: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.format != "jsonl" && args.format != "waybar" {
+        std.sys.Stdio.eprintln("blood-pulse: --format must be jsonl or waybar")
+        2
+    } else {
+        let snap = collect(args.mem_path, args.load_path, args.temp_path)
+        let out = if args.format == "waybar" { to_waybar(snap) } else { to_jsonl(snap) }
+        try {
+            std.sys.Stdio.write_out("$out\n")?
+            0
+        } catch {
+            std.sys.IoError { .. } => 1,
+        }
+    }
+}
+
+/// Parse argv, report `--help` / usage errors, and exit cleanly.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let args = cli.parse<Args>(std.os.args())?
+        run(args)
+    } catch {
+        u => cli.report(u),
+    }
+}

@@ -1,0 +1,165 @@
+namespace blood_pulse
+
+priv fn snap(pct_total: u64, pct_avail: u64, temp_c: i64) -> SystemSnapshot {
+    SystemSnapshot {
+        mem: mem_metrics(pct_total, pct_avail),
+        load: LoadMetrics { one_min: 0.5, five_min: 0.25, fifteen_min: 0.1 },
+        thermal: ThermalMetrics { temp_c },
+    }
+}
+
+test "meminfo fixture parses through MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("meminfo", "MemTotal:       16384000 kB\nMemFree:         1024000 kB\nMemAvailable:    8192000 kB\nBuffers:          512000 kB\n")?
+        let mem = read_meminfo("meminfo")
+        assert mem.total_kb == 16384000
+        assert mem.available_kb == 8192000
+        assert mem.used_pct == 50
+    }
+}
+
+test "loadavg fixture parses through MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("loadavg", "1.25 0.50 0.25 2/345 6789\n")?
+        let load = read_loadavg("loadavg")
+        assert load.one_min == 1.25
+        assert load.five_min == 0.5
+        assert load.fifteen_min == 0.25
+    }
+}
+
+test "thermal fixture converts millidegrees through MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("temp", "54000\n")?
+        assert read_thermal("temp").temp_c == 54
+        std.sys.write_text("temp2", "85500")?
+        assert read_thermal("temp2").temp_c == 85
+    }
+}
+
+test "missing files fall back to zero, never panic" {
+    provide { std.sys.MemFs } {
+        let s = collect("nope-mem", "nope-load", "nope-temp")
+        assert s.mem.total_kb == 0
+        assert s.mem.used_pct == 0
+        assert s.load.one_min == 0.0
+        assert s.thermal.temp_c == 0
+        assert status(s) == "ok"
+    }
+}
+
+test "corrupted content falls back to zero" {
+    assert parse_meminfo("hello\nworld: abc\nMemTotal: xyz kB\n").total_kb == 0
+    assert parse_meminfo("").total_kb == 0
+    assert parse_loadavg("banana split sundae").one_min == 0.0
+    assert parse_loadavg("").five_min == 0.0
+    assert parse_thermal("hot!").temp_c == 0
+    assert parse_thermal("").temp_c == 0
+}
+
+test "tab separated loadavg and negative meminfo" {
+    let load = parse_loadavg("1.5\t2.5\t3.5\n")
+    assert load.one_min == 1.5
+    assert load.fifteen_min == 3.5
+    assert parse_meminfo("MemTotal: -1000 kB\nMemAvailable: -5 kB\n").total_kb == 0
+    assert parse_meminfo("MemTotal: 99999999999999999999999999 kB\n").total_kb == 0
+    assert parse_loadavg("inf nan 1e999").one_min == 0.0
+    assert parse_thermal("-5000").temp_c == -5
+    assert parse_thermal("99999999999999999999").temp_c == 0
+}
+
+test "high RAM triggers warn" {
+    let s = snap(1000, 100, 40)
+    assert s.mem.used_pct == 90
+    assert is_warn(s)
+    assert status(s) == "warn"
+}
+
+test "high temperature triggers warn, boundary does not" {
+    assert status(snap(1000, 900, 86)) == "warn"
+    assert status(snap(1000, 150, 85)) == "ok"
+    assert status(snap(1000, 900, 40)) == "ok"
+}
+
+test "jsonl is one compact line with all fields" {
+    let line = to_jsonl(snap(16384000, 8192000, 54))
+    assert line == "{\"mem\":{\"total_kb\":16384000,\"available_kb\":8192000,\"used_pct\":50},\"load\":{\"one_min\":0.5,\"five_min\":0.3,\"fifteen_min\":0.1},\"thermal\":{\"temp_c\":54},\"status\":\"ok\"}"
+    assert !line.contains("\n")
+}
+
+test "waybar json has text tooltip class" {
+    let ok = to_waybar(snap(1000, 580, 54))
+    assert ok.contains("\"text\":\"RAM 42% | 54°C\"")
+    assert ok.contains("\"class\":\"normal\"")
+    let warn = to_waybar(snap(1000, 50, 54))
+    assert warn.contains("\"class\":\"warning\"")
+}
+
+test "json encode escapes and keeps unicode" {
+    let w = to_waybar(snap(1000, 580, 54))
+    assert w.contains("54°C")
+    assert w.contains("| Load")
+}
+
+test "non-finite floats sanitize, never null in json" {
+    let bad = SystemSnapshot {
+        mem: MemMetrics { total_kb: 1000, available_kb: 500, used_pct: 50 },
+        load: LoadMetrics { one_min: 0.0 / 0.0, five_min: 1.0 / 0.0, fifteen_min: 0.0 - 1.0 / 0.0 },
+        thermal: ThermalMetrics { temp_c: 0 },
+    }
+    let line = to_jsonl(bad)
+    assert !line.contains("null")
+    assert line.contains("\"used_pct\":50")
+    assert line.contains("\"temp_c\":0")
+}
+
+test "number rounding guards" {
+    assert round1(42.04) == 42.0
+    assert round1(42.05) == 42.1
+    assert round1(-3.25) == -3.3
+    assert round1(-0.04) == 0.0
+}
+
+test "cli derive defaults and overrides" {
+    let d = cli.parse<Args>([])?
+    assert d.format == "jsonl"
+    assert d.mem_path == "/proc/meminfo"
+    assert d.load_path == "/proc/loadavg"
+    assert d.temp_path == "/sys/class/thermal/thermal_zone0/temp"
+    let c = cli.parse<Args>(["--format=waybar", "--temp-path", "/tmp/t"])?
+    assert c.format == "waybar"
+    assert c.temp_path == "/tmp/t"
+}
+
+test "parsers never panic on generated garbage" (seed: u64, mut tape: std.Tape) {
+    let alphabet = "MemTotal:Avilable0123456789. kB\n\t-+/infnaeE\"\\{}"
+    let text: str = ""
+    for i in 0..200 {
+        let idx = tape.pick(alphabet.len())
+        text.push(alphabet[idx..idx + 1])
+    }
+    let s = SystemSnapshot {
+        mem: parse_meminfo(text),
+        load: parse_loadavg(text),
+        thermal: parse_thermal(text),
+    }
+    assert s.mem.used_pct <= 100
+    assert to_jsonl(s).contains("\"status\":")
+    assert to_waybar(s).contains("\"class\":")
+}
+
+priv fn cli_rejects(args: Vec<str>) -> bool {
+    try {
+        let _parsed = cli.parse<Args>(args)?
+        false
+    } catch {
+        cli.Usage { .. } => true,
+    }
+}
+
+test "cli derive rejects unknown args and missing values" {
+    assert cli_rejects(["--bogus"])
+    assert cli_rejects(["--format"])
+    assert cli_rejects(["positional"])
+    assert !cli_rejects(["--format", "waybar"])
+}

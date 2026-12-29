@@ -1,0 +1,58 @@
+namespace blood_pulse
+
+// Pure serializers: no `needs`, no I/O. `@derive(std.Json)` +
+// `std.json.encode`; load floats are sanitized/rounded first so output
+// is always valid JSON (never NaN/Infinity/null).
+
+priv fn sane(x: f64) -> f64 {
+    if x != x || x > 1000000000.0 || x < -1000000000.0 { 0.0 } else { x }
+}
+
+pub fn round1(x: f64) -> f64 {
+    let v = sane(x)
+    let scaled = ((if v < 0.0 { 0.0 - v } else { v }) * 10.0 + 0.5).to_u64()
+    if scaled == 0 { 0.0 } else if v < 0.0 { 0.0 - scaled.to_f64() / 10.0 } else { scaled.to_f64() / 10.0 }
+}
+
+/// Nested JSON schema: {"mem":{...},"load":{...},"thermal":{...},"status":"ok"}
+@derive(std.Json)
+priv struct JsonLine {
+    pub mem: MemMetrics,
+    pub load: LoadMetrics,
+    pub thermal: ThermalMetrics,
+    pub status: str,
+}
+
+@derive(std.Json)
+priv struct Waybar {
+    pub text: str,
+    pub tooltip: str,
+    pub class: str,
+}
+
+pub fn to_jsonl(snap: SystemSnapshot) -> str {
+    std.json.encode(JsonLine {
+        mem: snap.mem,
+        load: LoadMetrics {
+            one_min: round1(snap.load.one_min),
+            five_min: round1(snap.load.five_min),
+            fifteen_min: round1(snap.load.fifteen_min),
+        },
+        thermal: snap.thermal,
+        status: status(snap),
+    })
+}
+
+pub fn to_waybar(snap: SystemSnapshot) -> str {
+    let pct = snap.mem.used_pct
+    let temp = snap.thermal.temp_c
+    let one = round1(snap.load.one_min)
+    let five = round1(snap.load.five_min)
+    let fifteen = round1(snap.load.fifteen_min)
+    let st = status(snap)
+    std.json.encode(Waybar {
+        text: "RAM $pct% | $temp°C",
+        tooltip: "RAM $pct% (${snap.mem.available_kb}/${snap.mem.total_kb} kB free) | Load $one $five $fifteen | Temp ${temp}C | Status: $st",
+        class: if is_warn(snap) { "warning" } else { "normal" },
+    })
+}
