@@ -15,7 +15,9 @@ Linux x86_64, Ubuntu clang 23.1.8. Installed with the official installer
   UTF-8, unicode, quotes) — all exit 0 with valid JSON. Plus a seeded
   property test in the suite (`--seeds 0:64` passes).
 
-## Our bugs found and fixed
+## Our bugs found and fixed (development history)
+
+Note: items below describe bugs in earlier iterations. Current code uses `round1` in `src/formatters.blood`; `fmt0` no longer exists.
 
 1. **Negative zero formatting** — `fmt0(-0.4)` produced `"-0"`.
    Fixed: sign only when the rounded value is non-zero. Caught by test.
@@ -47,8 +49,7 @@ repeated `--format` last wins; `--help --bogus` exits 2 (error wins).
 
 - **Effect boundary enforced**: a pure fn (or one with only
   `needs { std.sys.Stdio }`) calling `Fs.read_text` is rejected with
-  `service_wiring` and a clear hint. The `needs { std.sys.Fs }` sandbox
-  claim in the README is real.
+  `service_wiring` and a clear hint. The effect-boundary claim is real for Net/Process/Env; `.Fs` itself is all-or-nothing read/write with no read-only or path allowlist, so read-only behaviour is by construction only.
 - **Determinism**: two `--release` builds byte-identical (same SHA-256).
 - **Test cache**: changing an assertion to a wrong value is caught on
   rerun (cache invalidates; 10 cached / 4 re-executed). No stale pass.

@@ -1,6 +1,6 @@
 # blood-pulse
 
-**Zero-overhead Linux telemetry in [Blood](https://github.com/anomalyco/blood) — RAM, load, and temperature as nested JSON or Waybar output, sandboxed by compiler-enforced effects.**
+**Zero-overhead Linux telemetry in [Blood](https://github.com/anomalyco/blood) — RAM, load, and temperature as nested JSON or Waybar output, with compiler-enforced effect boundaries.**
 
 `blood-pulse` is a tiny log/metrics collector (a mini observability agent) written 100% in Blood: the collectors, CLI parser, JSON formatters, and tests are all `.blood` files. There is no Python, Bash, Rust, or C glue code.
 
@@ -20,7 +20,7 @@ $ blood-pulse --format waybar
 
 - **Nested, stable JSON schema** — `{"mem": {...}, "load": {...}, "thermal": {...}, "status": "..."}`. RAM percentage and temperature are whole numbers; load averages are rounded to one decimal place.
 - **Waybar-ready** — `--format waybar` emits `text`, `tooltip`, and `class` (`normal` / `warning`) for a custom Waybar module.
-- **Compiler-enforced sandboxing** — collectors declare `needs { std.sys.Fs }` and nothing else; metrics and formatters are pure. The compiler, not convention, guarantees the collector cannot open sockets, spawn processes, or read the environment.
+- **Compiler-enforced effect boundaries** — collectors declare `needs { std.sys.Fs }` and nothing else; metrics and formatters are pure. The compiler guarantees collectors cannot open sockets, spawn processes, or read the environment. Note: Blood's `.Fs` capability is all-or-nothing (read/write, any path) — there is no compiler-enforced read-only mode or `/proc` allowlist. Read-only behaviour is by construction: the only filesystem call used is `read_regular_bounded`. OS-level confinement would need Landlock/seccomp.
 - **Hardened parsing** — bounded 1 MiB regular-file reads (a pathological path such as `/dev/zero` cannot hang it), tab/CRLF-tolerant parsing, and safe zero fallbacks for missing files, malformed content, negative/overflow values, and `inf`/`nan` inputs. It never panics on bad input.
 - **Always-valid JSON** — floats are sanitized and rounded before encoding, so output never contains `NaN`, `Infinity`, or `null`.
 - **Derived CLI and JSON** — `@derive(cli.Command)` for argument parsing and `@derive(std.Json)` + `std.json.encode` for serialization, with host access limited by `caps: [.Fs, .Env, .Stdio]` in `package.blood`.
@@ -116,12 +116,13 @@ See `BUG-CHECK.md` for the deep edge-case, fuzz, and compiler-behavior audit per
 - **Nested JSON** — grouping by source (`mem` / `load` / `thermal`) mirrors the collector architecture and leaves room to add fields without flattening collisions.
 - **Bounded reads over `read_text`** — `/proc` and `/sys` files are a few KiB; capping reads at 1 MiB and requiring regular files removes a hang/DoS class entirely.
 - **Fallbacks, not failures** — a metrics collector should degrade to zeros and keep reporting rather than crash a status bar.
-- **Effects as documentation** — `needs` signatures are the security story: read the signature, know the sandbox.
+- **Effects as documentation** — `needs` signatures show exactly which host services each module may use; filesystem read-only behaviour is by construction (only `read_regular_bounded` is called), not compiler-enforced.
 
 ## Limitations
 
 - Linux only; thermal zone path and availability vary by hardware (missing sensor reports `0`).
 - Single snapshot per run — scheduling/interval is left to Waybar, cron, or your init system.
+- Filesystem access is read-only by construction, not OS-confined; for hard confinement run it under Landlock/seccomp or a systemd sandbox.
 - Blood is pre-alpha; the pinned toolchain (`0.0.26`) may need updating as the language evolves.
 
 ## License

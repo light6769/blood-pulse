@@ -5,7 +5,7 @@ namespace blood_pulse
 /// derive (usage errors exit 2, help exits 0); `--format` values are
 /// validated in `run` so a bad format also exits 2.
 @derive(cli.Command)
-@cli.Command(name: "blood-pulse", about: "Zero-overhead Linux telemetry, sandboxed by the compiler.")
+@cli.Command(name: "blood-pulse", about: "Zero-overhead Linux telemetry with compiler-enforced effect boundaries.")
 pub struct Args {
     @cli.Command(long: "format", help: "Output format: jsonl or waybar", default: "jsonl")
     pub format: str,
